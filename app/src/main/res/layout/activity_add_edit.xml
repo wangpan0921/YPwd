@@ -99,14 +99,15 @@
                             android:layout_marginTop="8dp"
                             android:hint="@string/hint_password"
                             app:startIconDrawable="@drawable/ic_lock_outline"
-                            app:endIconMode="password_toggle"
-                            app:passwordToggleDrawable="@drawable/ic_eye">
+                            app:endIconMode="custom"
+                            app:endIconDrawable="@drawable/ic_eye"
+                            app:endIconContentDescription="@string/action_reveal">
 
                             <com.google.android.material.textfield.TextInputEditText
                                 android:id="@+id/et_password"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:inputType="textPassword"
+                                android:inputType="text"
                                 android:maxLines="1"/>
                         </com.google.android.material.textfield.TextInputLayout>
 

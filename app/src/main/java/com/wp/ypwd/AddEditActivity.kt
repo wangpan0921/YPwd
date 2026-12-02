@@ -1,9 +1,12 @@
 package com.wp.ypwd
 
 import android.os.Bundle
+import android.text.method.HideReturnsTransformationMethod
+import android.text.method.PasswordTransformationMethod
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.textfield.TextInputEditText
@@ -22,6 +25,9 @@ class AddEditActivity : AppCompatActivity() {
     private lateinit var dbHelper: DatabaseHelper
     private lateinit var masterPassword: String
     private var currentItem: PasswordItem? = null
+
+    // 默认明文显示，方便输入时核对（包括中文 / 特殊字符）
+    private var passwordMasked: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,6 +53,13 @@ class AddEditActivity : AppCompatActivity() {
         btnCancel = findViewById(R.id.btn_cancel)
         tvSubtitle = findViewById(R.id.tv_subtitle)
 
+        // 初始化明文 + 眼睛切换（inputType=text 允许任意字符包括中文，由这里手动控制遮罩）
+        applyPasswordMask(passwordMasked)
+        tilPassword.setEndIconOnClickListener {
+            passwordMasked = !passwordMasked
+            applyPasswordMask(passwordMasked)
+        }
+
         currentItem?.let { item ->
             toolbar.title = getString(R.string.title_edit)
             tvSubtitle.setText(R.string.subtitle_edit)
@@ -60,6 +73,26 @@ class AddEditActivity : AppCompatActivity() {
 
         btnSave.setOnClickListener { savePassword() }
         btnCancel.setOnClickListener { finish() }
+    }
+
+    /**
+     * 手动控制密码遮罩，保证 inputType=text 下的 IME 不限制中文输入。
+     */
+    private fun applyPasswordMask(mask: Boolean) {
+        etPassword.transformationMethod = if (mask) {
+            PasswordTransformationMethod.getInstance()
+        } else {
+            HideReturnsTransformationMethod.getInstance()
+        }
+        tilPassword.endIconDrawable = ContextCompat.getDrawable(
+            this,
+            if (mask) R.drawable.ic_eye else R.drawable.ic_eye_off
+        )
+        tilPassword.endIconContentDescription = getString(
+            if (mask) R.string.action_reveal else R.string.action_hide
+        )
+        // 保持光标在末尾，避免切换后跳回开头
+        etPassword.setSelection(etPassword.text?.length ?: 0)
     }
 
     private fun savePassword() {
