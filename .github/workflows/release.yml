@@ -1,0 +1,196 @@
+# 触发：push 到 main（含 PR 合入），或手动触发
+# 行为：读 app/build.gradle.kts 的 versionName（x.y 或 x.y.z）→ 若 origin 没有 v<versionName> tag（即版本号变了）
+#       → 校验 versionCode 比上一个 tag 大 → 用正式签名构建 release APK
+#       → 上传七牛云（YPwd.apk 覆盖 + YPwd-v<ver>.apk 归档）→ 刷新 CDN → 打 tag → 发 GitHub Release
+# 幂等：tag 已存在直接跳过，版本号不变时重复 push 不会重复发版
+# 签名：必须配置 KEYSTORE_* secrets。缺失时直接失败，绝不把 debug 签名的包传到七牛云
+#       （否则手机上已装的正式签名版本无法覆盖安装）
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # 打 tag + 发 Release 需要
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # 需要完整 tag 历史
+
+      - name: Read version from app/build.gradle.kts
+        id: ver
+        run: |
+          set -euo pipefail
+          V=$(grep -E '^\s*versionName\s*=\s*"' app/build.gradle.kts | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+          C=$(grep -E '^\s*versionCode\s*=\s*[0-9]+' app/build.gradle.kts | head -1 | sed -E 's/[^0-9]*([0-9]+).*/\1/')
+          if ! [[ "$V" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
+            echo "::error::versionName 必须是 x.y 或 x.y.z 格式，当前为 '${V}'" >&2; exit 1
+          fi
+          if [ -z "$C" ]; then
+            echo "::error::解析 versionCode 失败" >&2; exit 1
+          fi
+          echo "versionName=${V}" >> "$GITHUB_OUTPUT"
+          echo "versionCode=${C}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${V}"        >> "$GITHUB_OUTPUT"
+          echo "versionName=${V}, versionCode=${C}, tag=v${V}"
+
+      - name: Check if tag already exists
+        id: tagcheck
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --tags origin "refs/tags/${{ steps.ver.outputs.tag }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "tag ${{ steps.ver.outputs.tag }} 已存在，版本号未变化，跳过发版"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Ensure versionCode increased
+        if: steps.tagcheck.outputs.exists == 'false'
+        run: |
+          set -euo pipefail
+          PREV_TAG=$(git tag --list 'v*' --sort=-creatordate | head -1 || true)
+          if [ -z "$PREV_TAG" ]; then
+            echo "没有历史 tag，首次发版"; exit 0
+          fi
+          PREV_CODE=$(git show "${PREV_TAG}:app/build.gradle.kts" \
+            | grep -E '^\s*versionCode\s*=\s*[0-9]+' | head -1 | sed -E 's/[^0-9]*([0-9]+).*/\1/')
+          NEW_CODE=${{ steps.ver.outputs.versionCode }}
+          echo "上一个 tag ${PREV_TAG} 的 versionCode=${PREV_CODE}，本次=${NEW_CODE}"
+          if [ "$NEW_CODE" -le "$PREV_CODE" ]; then
+            echo "::error::versionName 变了但 versionCode 没有增加（${NEW_CODE} <= ${PREV_CODE}），手机无法覆盖安装" >&2
+            exit 1
+          fi
+
+      - name: Set up JDK 17
+        if: steps.tagcheck.outputs.exists == 'false'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Set up Android SDK
+        if: steps.tagcheck.outputs.exists == 'false'
+        uses: android-actions/setup-android@v3
+        with:
+          # 只装 platform-tools；build-tools / platforms 由 AGP 按需自动下载
+          packages: 'platform-tools'
+
+      - name: Materialize release keystore
+        if: steps.tagcheck.outputs.exists == 'false'
+        env:
+          KEYSTORE_BASE64:   ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS:         ${{ secrets.KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ]; then
+            echo "::error::缺少 KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS secret" >&2; exit 1
+          fi
+          # 用绝对路径：app/build.gradle.kts 里的 file() 以 app/ 为根解析相对路径
+          JKS_PATH="$RUNNER_TEMP/ypwd-release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$JKS_PATH"
+          # PKCS12 格式下 keyPassword 等于 storePassword
+          {
+            printf 'storeFile=%s\n'     "$JKS_PATH"
+            printf 'storePassword=%s\n' "$KEYSTORE_PASSWORD"
+            printf 'keyAlias=%s\n'      "$KEY_ALIAS"
+            printf 'keyPassword=%s\n'   "$KEYSTORE_PASSWORD"
+          } > "$GITHUB_WORKSPACE/keystore.properties"
+          echo "keystore size: $(wc -c < "$JKS_PATH") bytes"
+
+      - name: Build release APK
+        if: steps.tagcheck.outputs.exists == 'false'
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Verify APK signature and version
+        if: steps.tagcheck.outputs.exists == 'false'
+        id: apk
+        run: |
+          set -euo pipefail
+          SRC=app/build/outputs/apk/release/app-release.apk
+          [ -f "$SRC" ] || { echo "::error::找不到 $SRC" >&2; ls -la app/build/outputs/apk/release || true; exit 1; }
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          CERTS=$("$BT/apksigner" verify --print-certs "$SRC")
+          echo "$CERTS"
+          if echo "$CERTS" | grep -q 'CN=Android Debug'; then
+            echo "::error::APK 是 debug 签名，拒绝发布" >&2; exit 1
+          fi
+          BADGING=$("$BT/aapt" dump badging "$SRC" | head -1)
+          echo "$BADGING"
+          echo "$BADGING" | grep -q "versionName='${{ steps.ver.outputs.versionName }}'" \
+            || { echo "::error::APK 内的 versionName 与 build.gradle.kts 不一致" >&2; exit 1; }
+          OUT="YPwd-v${{ steps.ver.outputs.versionName }}.apk"
+          cp "$SRC" "$OUT"
+          echo "path=$OUT" >> "$GITHUB_OUTPUT"
+          sha256sum "$OUT"
+
+      - name: Upload APK as Actions artifact
+        if: steps.tagcheck.outputs.exists == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: YPwd-v${{ steps.ver.outputs.versionName }}
+          path: ${{ steps.apk.outputs.path }}
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload to Qiniu
+        if: steps.tagcheck.outputs.exists == 'false'
+        env:
+          QINIU_ACCESS_KEY: ${{ secrets.QINIU_ACCESS_KEY }}
+          QINIU_SECRET_KEY: ${{ secrets.QINIU_SECRET_KEY }}
+          QINIU_BUCKET:     ${{ secrets.QINIU_BUCKET }}
+          QINIU_DOMAIN:     ${{ vars.QINIU_DOMAIN || 'https://dl.icey.wang' }}
+          APK_PATH:         ${{ steps.apk.outputs.path }}
+        run: |
+          set -euo pipefail
+          pip install --quiet 'qiniu>=7.13,<8'
+          python .github/scripts/upload_qiniu.py
+
+      - name: Create and push tag
+        if: steps.tagcheck.outputs.exists == 'false'
+        run: |
+          set -euo pipefail
+          git config user.name  'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git tag -a "${{ steps.ver.outputs.tag }}" -m "Release ${{ steps.ver.outputs.tag }}"
+          git push origin "${{ steps.ver.outputs.tag }}"
+
+      - name: Create GitHub Release
+        if: steps.tagcheck.outputs.exists == 'false'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: ${{ steps.ver.outputs.tag }}
+          generate_release_notes: true
+          files: ${{ steps.apk.outputs.path }}
+
+# ============================================================================
+# 需要在仓库 Settings → Secrets and variables → Actions 添加的 Repository secrets：
+#   KEYSTORE_BASE64    正式 jks 的 base64（PowerShell：[Convert]::ToBase64String([IO.File]::ReadAllBytes("D:\10-YPwd\ypwd-release.jks"))）
+#   KEYSTORE_PASSWORD  jks 的 storePassword（PKCS12 下 keyPassword 与之相同）
+#   KEY_ALIAS          jks 的 keyAlias（当前 keystore.properties 里是 ypwd）
+#   QINIU_ACCESS_KEY   七牛 AccessKey
+#   QINIU_SECRET_KEY   七牛 SecretKey
+#   QINIU_BUCKET       存放 APK 的空间名（dl.icey.wang 绑定的那个空间）
+# 可选 Repository variable：
+#   QINIU_DOMAIN       下载域名，默认 https://dl.icey.wang
+#
+# 一次性确认：Settings → Actions → General → Workflow permissions 选 Read and write（否则打 tag 会 403）
+# ============================================================================
