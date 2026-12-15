@@ -102,7 +102,16 @@ jobs:
           fi
           # 用绝对路径：app/build.gradle.kts 里的 file() 以 app/ 为根解析相对路径
           JKS_PATH="$RUNNER_TEMP/ypwd-release.jks"
-          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$JKS_PATH"
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$JKS_PATH"
+          # 去掉 secret 里误带的首尾空白和引号
+          KEY_ALIAS=$(printf '%s' "$KEY_ALIAS" | tr -d '\r\n' | sed -E 's/^[[:space:]"'\'']+//; s/[[:space:]"'\'']+$//')
+          # 提前校验密码和别名，失败时打印 keystore 里实际的别名和指纹，方便和本地 jks 对比
+          if ! keytool -list -keystore "$JKS_PATH" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
+            echo "::error::keystore 里找不到 KEY_ALIAS 指定的别名，或 KEYSTORE_PASSWORD 不对" >&2
+            echo "keystore 中的条目（别名、证书 SHA-256）：" >&2
+            keytool -list -keystore "$JKS_PATH" -storepass "$KEYSTORE_PASSWORD" -J-Duser.language=en 2>&1 | grep -aE 'PrivateKeyEntry|SHA-256|SHA256|error' >&2 || true
+            exit 1
+          fi
           # PKCS12 格式下 keyPassword 等于 storePassword
           {
             printf 'storeFile=%s\n'     "$JKS_PATH"
