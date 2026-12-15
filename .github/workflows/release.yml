@@ -23,6 +23,9 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
+    outputs:
+      versionName: ${{ steps.ver.outputs.versionName }}
+      published:   ${{ steps.tagcheck.outputs.exists == 'false' && 'true' || 'false' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -190,6 +193,62 @@ jobs:
           generate_release_notes: true
           files: ${{ steps.apk.outputs.path }}
 
+  # ===========================================================================
+  # 把新版本的版本号 / 大小 / 日期 / 下载链接写进 wangpan0921/money 的
+  # apps/ypwd/index.html 并 push。money 的 push 会触发它自己的部署
+  # （腾讯云函数 icey.wang + Cloudflare Pages）。只在真的发了新版本时执行。
+  # ===========================================================================
+  deploy-to-money:
+    needs: release
+    if: needs.release.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout YPwd (for deploy script)
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
+
+      - name: Download APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: YPwd-v${{ needs.release.outputs.versionName }}
+          path: artifact
+
+      - name: Checkout wangpan0921/money (main)
+        uses: actions/checkout@v4
+        with:
+          repository: wangpan0921/money
+          token: ${{ secrets.MONEY_REPO_TOKEN }}
+          ref: main
+          path: money
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Rewrite ypwd download page in money repo
+        run: |
+          set -euo pipefail
+          python .github/scripts/deploy_to_money.py \
+            --money-dir money \
+            --apk "artifact/YPwd-v${{ needs.release.outputs.versionName }}.apk" \
+            --version "${{ needs.release.outputs.versionName }}"
+
+      - name: Commit and push to money main
+        working-directory: money
+        run: |
+          set -euo pipefail
+          git config user.name  'icey'
+          git config user.email '20722054+wangpan0921@users.noreply.github.com'
+          git add apps/ypwd/index.html
+          if git diff --cached --quiet; then
+            echo "money 已经是这个版本，无需 push"; exit 0
+          fi
+          git commit -m "chore(ypwd): v${{ needs.release.outputs.versionName }} 发版同步（source YPwd@${{ github.sha }}）"
+          git push origin main
+
 # ============================================================================
 # 需要在仓库 Settings → Secrets and variables → Actions 添加的 Repository secrets：
 #   KEYSTORE_BASE64    正式 jks 的 base64（PowerShell：[Convert]::ToBase64String([IO.File]::ReadAllBytes("D:\10-YPwd\ypwd-release.jks"))）
@@ -198,6 +257,8 @@ jobs:
 #   QINIU_ACCESS_KEY   七牛 AccessKey
 #   QINIU_SECRET_KEY   七牛 SecretKey
 #   QINIU_BUCKET       存放 APK 的空间名（dl.icey.wang 绑定的那个空间）
+#   MONEY_REPO_TOKEN   Fine-grained PAT，Only select repositories: wangpan0921/money，
+#                      Repository permissions: Contents = Read and write（可与 icey-floating-clock 共用同一个 token）
 # 可选 Repository variable：
 #   QINIU_DOMAIN       下载域名，默认 https://dl.icey.wang
 #

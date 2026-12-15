@@ -1,8 +1,8 @@
 """把 release APK 上传到七牛云，并刷新 CDN。
 
 上传两份：
-  YPwd.apk          固定地址，覆盖上传。money 仓库 apps/ypwd/index.html 的下载按钮指向它
-  YPwd-v<ver>.apk   带版本号的归档，不会被覆盖，方便回滚和对比
+  YPwd.apk          固定地址，覆盖上传，给外部旧链接兜底
+  YPwd-v<ver>.apk   带版本号，不会被覆盖。money 的下载按钮指向它（deploy_to_money.py 负责改链接）
 
 环境变量：QINIU_ACCESS_KEY / QINIU_SECRET_KEY / QINIU_BUCKET / QINIU_DOMAIN / APK_PATH
 """
