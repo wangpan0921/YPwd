@@ -1,5 +1,5 @@
 # 触发：push 到 main（含 PR 合入），或手动触发
-# 行为：读 app/build.gradle.kts 的 versionName（x.y 或 x.y.z）→ 若 origin 没有 v<versionName> tag（即版本号变了）
+# 行为：读 app/build.gradle.kts 的 versionName（x.y.z）→ 若 origin 没有 v<versionName> tag（即版本号变了）
 #       → 校验 versionCode 比上一个 tag 大 → 用正式签名构建 release APK
 #       → 上传七牛云（YPwd.apk 覆盖 + YPwd-v<ver>.apk 归档）→ 刷新 CDN → 打 tag → 发 GitHub Release
 # 幂等：tag 已存在直接跳过，版本号不变时重复 push 不会重复发版
@@ -35,8 +35,8 @@ jobs:
           set -euo pipefail
           V=$(grep -E '^\s*versionName\s*=\s*"' app/build.gradle.kts | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
           C=$(grep -E '^\s*versionCode\s*=\s*[0-9]+' app/build.gradle.kts | head -1 | sed -E 's/[^0-9]*([0-9]+).*/\1/')
-          if ! [[ "$V" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
-            echo "::error::versionName 必须是 x.y 或 x.y.z 格式，当前为 '${V}'" >&2; exit 1
+          if ! [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::versionName 必须是 x.y.z 格式，当前为 '${V}'" >&2; exit 1
           fi
           if [ -z "$C" ]; then
             echo "::error::解析 versionCode 失败" >&2; exit 1
