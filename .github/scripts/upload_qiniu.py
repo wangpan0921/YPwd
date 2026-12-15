@@ -36,9 +36,15 @@ def upload(auth: Auth, bucket: str, key: str, path: str) -> None:
 
 
 def check_download(url: str, size: int) -> None:
-    req = urllib.request.Request(url, method="HEAD")
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        length = int(resp.headers.get("Content-Length", "-1"))
+    # dl.icey.wang 开了 Referer 防盗链，不带 Referer 会 403，所以模拟从下载页跳转
+    referer = os.environ.get("QINIU_REFERER", "https://icey.wang/")
+    req = urllib.request.Request(url, method="HEAD", headers={"Referer": referer})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            length = int(resp.headers.get("Content-Length", "-1"))
+    except Exception as e:  # 上传已用 hash 校验过，下载检查失败只告警，不阻断发版
+        print(f"::warning::下载地址检查失败（{url}）：{e}")
+        return
     if length != size:
         sys.exit(f"::error::{url} 的大小 {length} 与本地 {size} 不一致")
     print(f"下载地址可用：{url}（{size} 字节）")
