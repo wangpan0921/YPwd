@@ -7,7 +7,9 @@ APK 本身已由 upload_qiniu.py 传到七牛云（YPwd-v<ver>.apk），这里�
   - 文件大小   <span id="ypwdSize">
   - 更新日期   <span id="ypwdDate">
   - 按钮文字   <span id="ypwdBtnVersion">
-  - 下载链接   <a id="downloadLink" href="https://dl.icey.wang/YPwd-v<ver>.apk?attname=...">
+  - 下载链接   <a id="downloadLink" href="https://dl.icey.wang/YPwd-v<ver>.apk">
+不加 ?attname=中文文件名：七牛会因此返回 filename*=utf-8 的中文 Content-Disposition，
+小米浏览器下载这种响应会一直卡住（2026-12 实测），纯英文文件名正常。
 任一处没匹配上就报错退出，避免页面结构变了却悄悄发出半新半旧的页面。
 
 由 .github/workflows/release.yml 的 deploy-to-money job 调用：
@@ -21,10 +23,6 @@ import re
 import sys
 import zoneinfo
 from pathlib import Path
-
-# 下载后保存的文件名：「密码管理器.apk」
-ATTNAME = "%E5%AF%86%E7%A0%81%E7%AE%A1%E7%90%86%E5%99%A8.apk"
-
 
 def replace_once(html: str, pattern: str, repl: str, label: str) -> str:
     new, n = re.subn(pattern, repl, html, count=1)
@@ -58,7 +56,7 @@ def main() -> int:
         d = datetime.datetime.now(zoneinfo.ZoneInfo("Asia/Shanghai")).date()
         date_str = f"{d.year} 年 {d.month} 月 {d.day} 日"
     v = args.version
-    url = f"{args.domain.rstrip('/')}/YPwd-v{v}.apk?attname={ATTNAME}"
+    url = f"{args.domain.rstrip('/')}/YPwd-v{v}.apk"
 
     # newline="" 保留原文件的换行符，避免整页出现无意义的 diff
     with page.open(encoding="utf-8", newline="") as f:
